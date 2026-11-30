@@ -64,6 +64,8 @@ pub enum DecompressBlockError {
         expected_len: usize,
         remaining_bytes: usize,
     },
+    #[error("Malformed block wanted to generate {at_least} bytes of decompressed content, maximun is: {max}")]
+    DecompressedSizeTooLarge { max: usize, at_least: usize },
     #[error(transparent)]
     DecompressLiteralsError(#[from] DecompressLiteralsError),
     #[error(transparent)]
@@ -116,6 +118,11 @@ impl BlockDecoder {
                 return Err(DecodeBlockContentError::ExpectedHeaderOfPreviousBlock)
             }
         }
+
+        let max_block_len =
+            (workspace.buffer.window_size).min(ABSOLUTE_MAXIMUM_BLOCK_SIZE as usize);
+        Self::check_decompressed_size(header.decompressed_size as usize, max_block_len)
+            .map_err(DecodeBlockContentError::DecompressBlockError)?;
 
         let block_type = header.block_type;
         match block_type {
@@ -179,7 +186,7 @@ impl BlockDecoder {
             }
 
             BlockType::Compressed => {
-                self.decompress_block(header, workspace, source)?;
+                self.decompress_block(header, workspace, source, max_block_len)?;
 
                 self.internal_state = DecoderState::ReadyToDecodeNextHeader;
                 Ok(u64::from(header.content_size))
@@ -187,11 +194,19 @@ impl BlockDecoder {
         }
     }
 
+    fn check_decompressed_size(at_least: usize, max: usize) -> Result<(), DecompressBlockError> {
+        if at_least > max {
+            return Err(DecompressBlockError::DecompressedSizeTooLarge { at_least, max });
+        }
+        Ok(())
+    }
+
     fn decompress_block(
         &mut self,
         header: &BlockHeader,
         workspace: &mut DecoderScratch, //reuse this as often as possible. Not only if the trees are reused but also reuse the allocations when building new trees
         mut source: impl Read,
+        max_block_decoded_len: usize,
     ) -> Result<(), DecompressBlockError> {
         workspace
             .block_content_buffer
@@ -273,7 +288,7 @@ impl BlockDecoder {
                 &mut workspace.sequences,
             )?;
             vprintln!("Executing sequences");
-            execute_sequences(workspace)?;
+            execute_sequences(workspace, max_block_decoded_len)?;
         } else {
             workspace.buffer.push(&workspace.literals_buffer);
             workspace.sequences.clear();

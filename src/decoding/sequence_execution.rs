@@ -7,11 +7,16 @@ pub enum ExecuteSequencesError {
     DecodebufferError(#[from] DecodebufferError),
     #[error("Sequence wants to copy up to byte {wanted}. Bytes in literalsbuffer: {have}")]
     NotEnoughBytesForSequence { wanted: usize, have: usize },
+    #[error("Executing sequences produced more decoded bytes than allowed for one block: {decoded}, maximum is: {max}")]
+    TooManyBytesGenerated { max: usize, decoded: usize },
     #[error("Illegal offset: 0 found")]
     ZeroOffset,
 }
 
-pub fn execute_sequences(scratch: &mut DecoderScratch) -> Result<(), ExecuteSequencesError> {
+pub fn execute_sequences(
+    scratch: &mut DecoderScratch,
+    max_block_decoded_len: usize,
+) -> Result<(), ExecuteSequencesError> {
     let mut literals_copy_counter = 0;
     let old_buffer_size = scratch.buffer.len();
     let mut seq_sum = 0;
@@ -45,6 +50,13 @@ pub fn execute_sequences(scratch: &mut DecoderScratch) -> Result<(), ExecuteSequ
 
         seq_sum += seq.ml;
         seq_sum += seq.ll;
+
+        if seq_sum as usize > max_block_decoded_len {
+            return Err(ExecuteSequencesError::TooManyBytesGenerated {
+                max: max_block_decoded_len,
+                decoded: seq_sum as usize,
+            });
+        }
     }
     if literals_copy_counter < scratch.literals_buffer.len() {
         let rest_literals = &scratch.literals_buffer[literals_copy_counter..];
@@ -118,4 +130,24 @@ fn do_offset_history(offset_value: u32, lit_len: u32, scratch: &mut [u32; 3]) ->
     }
 
     actual_offset
+}
+
+#[cfg(test)]
+mod block_bound_tests {
+    use super::{execute_sequences, ExecuteSequencesError};
+    use crate::blocks::sequence_section::Sequence;
+    use crate::decoding::scratch::DecoderScratch;
+    use alloc::vec;
+
+    #[test]
+    fn sequences_past_the_block_maximum_are_refused() {
+        let mut scratch = DecoderScratch::new(1 << 20);
+        scratch.literals_buffer = vec![b'a'; 4];
+        scratch.sequences = vec![Sequence { ll: 1, ml: 60_000, of: 4 }; 4];
+        let err = execute_sequences(&mut scratch, 128 * 1024).unwrap_err();
+        assert!(matches!(
+            err,
+            ExecuteSequencesError::TooManyBytesGenerated { max: 131_072, .. }
+        ));
+    }
 }
