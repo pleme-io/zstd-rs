@@ -123,3 +123,24 @@ fn do_offset_history(offset_value: u32, lit_len: u32, scratch: &mut [u32; 3]) ->
 
     actual_offset
 }
+
+#[cfg(test)]
+mod block_bound_tests {
+    use super::execute_sequences;
+    use crate::blocks::sequence_section::Sequence;
+    use crate::decoding::errors::ExecuteSequencesError;
+    use crate::decoding::scratch::DecoderScratch;
+    use alloc::vec;
+
+    #[test]
+    fn sequences_past_the_block_maximum_are_refused() {
+        let mut scratch = DecoderScratch::new(1 << 20);
+        scratch.literals_buffer = vec![b'a'; 4];
+        scratch.sequences = vec![Sequence { ll: 1, ml: 60_000, of: 4 }; 4];
+        let err = execute_sequences(&mut scratch, 128 * 1024).unwrap_err();
+        assert!(matches!(
+            err,
+            ExecuteSequencesError::TooManyBytesGenerated { max: 131_072, .. }
+        ));
+    }
+}
